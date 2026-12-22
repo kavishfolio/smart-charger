@@ -1,0 +1,160 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Charger</title><link rel="manifest" href="manifest.json">
+<style>
+:root{color-scheme:dark}[hidden]{display:none!important}
+body{font-family:system-ui,sans-serif;max-width:420px;margin:auto;padding:16px 16px 100px;background:#000;color:#eee;user-select:none;-webkit-user-select:none}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+button{font:inherit;border:0;border-radius:30px;padding:9px 16px;background:#333;color:#fff}
+button.on{background:#eee;color:#000}small,#state{color:#999}#state{text-align:center}
+.wheels{display:flex;justify-content:center;align-items:center}
+.wheel{height:210px;width:90px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;text-align:center;-webkit-mask:linear-gradient(#0003,#000 40% 60%,#0003)}
+.wheel div{height:70px;line-height:70px;font-size:3rem;scroll-snap-align:center}.wheel div:first-child{margin-top:70px}.wheel div:last-child{margin-bottom:70px}
+dialog .wheel{height:150px;width:70px}dialog .wheel div{height:50px;line-height:50px;font-size:2rem}dialog .wheel div:first-child{margin-top:50px}dialog .wheel div:last-child{margin-bottom:50px}
+#left{font-size:4rem;text-align:center;line-height:210px;font-variant-numeric:tabular-nums}
+h2{font-size:1.1rem;font-weight:500}.head{margin:20px 0 16px}
+.item{background:#1b1b1b;border:2px solid #1b1b1b;border-radius:20px;padding:16px;margin-bottom:12px}.item.sel{border-color:#fff;background:#333}
+.round{width:68px;height:68px;border-radius:50%;background:#eee;color:#000;font-size:1.6rem;display:block;margin:14px auto;padding:0}
+.item .round{width:44px;height:44px;margin:0;font-size:1rem}.item .round.off{background:#444;color:#fff}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#1b1b1b;padding:10px}nav button{flex:1;background:none;color:#888}nav button.on{color:#fff;background:#333}
+#del{position:fixed;bottom:80px;left:50%;transform:translateX(-50%)}
+dialog{background:#1b1b1b;color:#eee;border:0;border-radius:24px;padding:0;width:min(92vw,340px);text-align:center}dialog>div{padding:16px}dialog::backdrop{background:#000c}
+input{font:inherit;width:100%;box-sizing:border-box;margin-top:10px;padding:10px;border-radius:12px;border:1px solid #444;background:#000;color:#fff}
+.day{color-scheme:light}.day body{background:#fff;color:#111}.day button{background:#ddd;color:#000}
+.day button.on,.day .round{background:#111;color:#fff}.day .item .round.off{background:#bbb;color:#000}
+.day .item{background:#eee;border-color:#eee}.day .item.sel{background:#ddd;border-color:#000}
+.day nav{background:#eee}.day nav button{background:none;color:#666}.day nav button.on{background:#ddd;color:#000}
+.day dialog{background:#eee;color:#111}.day input{background:#fff;color:#000;border-color:#bbb}.day small,.day #state{color:#555}
+</style>
+<header><button id="connect">Connect</button><button id="theme"></button><button id="auto"></button></header>
+<p id="state">Not connected</p>
+<main id="timer"><div class="wheels" id="pick"><div class="wheel" id="h"></div>:<div class="wheel" id="m"></div>:<div class="wheel" id="s"></div></div>
+<div id="left" hidden></div><div id="est" style="text-align:center;color:#999"></div>
+<div class="row head"><h2>Frequently used timers</h2><button id="addp">Add</button></div><div id="presets"></div>
+<button class="round" id="play">▶</button></main>
+<main id="alarm" hidden><div class="row head"><h2>Alarms <small>repeat daily</small></h2><button id="adda">Add</button></div><div id="list"></div></main>
+<button id="del" class="on" hidden></button>
+<nav><button id="tab-alarm"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M2 6l4-4M22 6l-4-4M6 20l-2 2M18 20l2 2"/></svg><br>Alarm</button><button id="tab-timer" class="on"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2h14M5 22h14M7 2v4l5 6-5 6v4M17 2v4l-5 6 5 6v4"/></svg><br>Timer</button></nav>
+<dialog id="dlg"><div><p>Start</p><div class="wheels"><div class="wheel" id="sh"></div>:<div class="wheel" id="sm"></div></div>
+<p>End</p><div class="wheels"><div class="wheel" id="eh"></div>:<div class="wheel" id="em"></div></div>
+<p id="dest"></p><input id="anote" placeholder="Note"><button class="round" id="save">▶</button></div></dialog>
+<script>
+const SVC='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $=id=>document.getElementById(id),pad=n=>String(n).padStart(2,'0');
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let rx=null,queue=Promise.resolve(),alarms=load('alarms',[]),presets=load('presets',[{name:'Phone',t:3600}]),auto=load('auto',false),edit=-1,running=false,endAt=0,audio,sel=new Set();
+addEventListener('pointerdown',()=>{audio??=new AudioContext()});
+function tick(){
+ navigator.vibrate?.(12);if(!audio)return;
+ const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=1500;g.gain.value=.08;
+ o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.02);
+}
+const last={},size=id=>$(id).firstChild.offsetHeight||70,val=id=>last[id]??0;
+const set=(id,v)=>{last[id]=v;$(id).scrollTop=v*size(id)};
+for(const[id,n]of[['h',24],['m',60],['s',60],['sh',24],['sm',60],['eh',24],['em',60]]){
+ $(id).innerHTML=Array.from({length:n},(_,i)=>`<div>${pad(i)}</div>`).join('');
+ $(id).onscroll=()=>{if(!$(id).offsetHeight)return;const v=Math.round($(id).scrollTop/size(id));if(v!==last[id]){last[id]=v;tick();'hms'.includes(id)?estimate():dest()}};
+}
+const u16=n=>[n>>8&255,n&255],u32=n=>[...u16(n>>>16),...u16(n&65535)];
+function send(cmd,data=[]){
+ const p=[0xAA,cmd,...data];p.push(p.reduce((a,b)=>a^b));
+ queue=queue.then(()=>rx&&rx.writeValueWithResponse(new Uint8Array(p))).catch(e=>alert('Send failed: '+e.message));
+}
+function sync(){
+ if(!rx)return;const d=new Date();
+ send(4,u32(Math.floor(d/1000)-d.getTimezoneOffset()*60));send(5);
+ alarms.filter(a=>a.on).forEach(a=>send(6,[...u16(a.s),...u16(a.e)]));
+}
+const clock=m=>pad(m/60|0)+':'+pad(m%60),hms=t=>[t/3600,t/60%60,t%60].map(x=>pad(x|0)).join(':'),span=(s,e)=>(e-s+1440)%1440,long=m=>`${m/60|0} h ${m%60} min`;
+const at=ms=>new Date(ms).toTimeString().slice(0,5),picked=()=>val('h')*3600+val('m')*60+val('s');
+function estimate(){save('pick',picked());$('est').textContent=running?'Ends about '+at(endAt):picked()?'Ends about '+at(Date.now()+picked()*1000):'Scroll to set a time'}
+function dest(){const d=span(val('sh')*60+val('sm'),val('eh')*60+val('em'));$('dest').textContent=d?'Charges for '+long(d):'Start and end must differ'}
+function card(key,title,sub,tap,extra){
+ const d=document.createElement('div');d.className='item row'+(sel.has(key)?' sel':'');
+ const t=document.createElement('span'),b=document.createElement('b'),s=document.createElement('small');
+ b.textContent=title;s.textContent=sub;t.append(b,document.createElement('br'),s);d.append(t);if(extra)d.append(extra);
+ let timer,held=false;const toggle=()=>{sel.has(key)?sel.delete(key):sel.add(key);tick();render()};
+ d.onpointerdown=()=>{held=false;timer=setTimeout(()=>{held=true;toggle()},500)};
+ d.onpointerup=d.onpointercancel=d.onpointerleave=()=>clearTimeout(timer);
+ d.oncontextmenu=e=>e.preventDefault();
+ d.onclick=()=>{if(held)return;sel.size?toggle():tap()};
+ return d;
+}
+function render(){
+ $('auto').textContent=auto?'Auto on':'Auto off';$('auto').className=auto?'on':'';
+ $('presets').replaceChildren(...presets.map((p,i)=>card('p'+i,p.name,hms(p.t),()=>{set('h',p.t/3600|0);set('m',p.t/60%60|0);set('s',p.t%60);tick();estimate()})));
+ const now=new Date().getHours()*60+new Date().getMinutes();
+ $('list').replaceChildren(...alarms.map((a,i)=>{
+  const x=document.createElement('button');x.textContent=a.on?'❚❚':'▶';x.className='round'+(a.on?'':' off');x.onpointerdown=e=>e.stopPropagation();
+  x.onclick=e=>{e.stopPropagation();a.on=!a.on;tick();save('alarms',alarms);render();sync()};
+  return card('a'+i,`${clock(a.s)} to ${clock(a.e)}`,`${long(span(a.s,a.e))}, starts in ${long(span(now,a.s))}${a.note?', '+a.note:''}`,()=>open(i),x);
+ }));
+ $('del').hidden=!sel.size;$('del').textContent=`Delete (${sel.size})`;
+}
+$('del').onclick=()=>{
+ alarms=alarms.filter((_,i)=>!sel.has('a'+i));presets=presets.filter((_,i)=>!sel.has('p'+i));
+ sel.clear();save('alarms',alarms);save('presets',presets);render();sync();
+};
+function tab(name){for(const n of['timer','alarm']){$(n).hidden=n!==name;$('tab-'+n).className=n===name?'on':''}sel.clear();render();if(name==='timer'&&!running)restore(picked())}
+$('tab-timer').onclick=()=>tab('timer');$('tab-alarm').onclick=()=>tab('alarm');
+function restore(t){set('h',t/3600|0);set('m',t/60%60|0);set('s',t%60);estimate()}
+function open(i){
+ edit=i;const a=alarms[i]||{s:360,e:420,note:''};$('dlg').showModal();
+ set('sh',a.s/60|0);set('sm',a.s%60);set('eh',a.e/60|0);set('em',a.e%60);$('anote').value=a.note;dest();
+}
+$('adda').onclick=()=>alarms.length<10?open(-1):alert('You can save up to 10 schedules.');
+$('dlg').onclick=e=>{if(e.target===$('dlg'))$('dlg').close()};
+$('save').onclick=()=>{
+ const a={s:val('sh')*60+val('sm'),e:val('eh')*60+val('em'),note:$('anote').value,on:true};
+ if(a.s===a.e)return;
+ if(edit<0)alarms.push(a);else alarms[edit]=a;
+ tick();save('alarms',alarms);$('dlg').close();render();sync();
+};
+$('addp').onclick=()=>{
+ if(!picked())return alert('Set a time first.');
+ const name=prompt('Name this timer','Timer');if(name){presets.push({name,t:picked()});save('presets',presets);render()}
+};
+$('auto').onclick=()=>{auto=!auto;tick();save('auto',auto);render()};
+function start(){if(!rx)return alert('Connect the charger first.');if(picked())send(1,u32(picked()))}
+$('play').onclick=()=>{
+ tick();if(window.Notification&&Notification.permission==='default')Notification.requestPermission();
+ running?send(3):start();
+};
+document.addEventListener('visibilitychange',async()=>{
+ if(!('serviceWorker'in navigator)||window.Notification?.permission!=='granted')return;
+ const r=await navigator.serviceWorker.ready;
+ if(document.hidden&&running)r.showNotification('Charging',{body:'Ends about '+at(endAt),tag:'charge',requireInteraction:true});
+ else(await r.getNotifications({tag:'charge'})).forEach(n=>n.close());
+});
+function show(on,left){
+ running=on;if(on)endAt=Date.now()+left*1000;
+ const changed=$('pick').hidden!==on;$('pick').hidden=on;$('left').hidden=!on;$('left').textContent=hms(left);$('play').textContent=on?'■':'▶';
+ if(changed){on?estimate():restore(load('pick',900))}
+}
+$('connect').onclick=async()=>{
+ if(!navigator.bluetooth)return alert('Use Chrome or Edge, over https or localhost.');
+ try{
+  const d=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+  d.addEventListener('gattserverdisconnected',()=>{rx=null;$('state').textContent='Disconnected. The charger keeps running.'});
+  const svc=await(await d.gatt.connect()).getPrimaryService(SVC),tx=await svc.getCharacteristic(TX);
+  let first=true;
+  tx.addEventListener('characteristicvaluechanged',e=>{
+   const v=e.target.value;
+   if(v.byteLength!==7||v.getUint8(0)!==0xBB||new Uint8Array(v.buffer).reduce((a,c)=>a^c)!==0)return;
+   const st=v.getUint8(1),left=v.getUint32(2);
+   $('state').textContent=st===2?'Charging':st===1?'Next alarm in '+hms(left):'Charger ready';
+   show(st===2,left);
+   if(first){first=false;if(auto&&st!==2)start()}
+  });
+  rx=await svc.getCharacteristic(RX);await tx.startNotifications();sync();
+ }catch(e){$('state').textContent='Could not connect: '+e.message}
+};
+const svg=d=>`<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:block">${d}</svg>`;
+const SUN=svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/>'),MOON=svg('<path d="M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z"/>');
+let day=load('day',false);
+function theme(){document.documentElement.classList.toggle('day',day);$('theme').innerHTML=day?MOON:SUN;$('theme').ariaLabel=day?'Switch to night mode':'Switch to day mode'}
+$('theme').onclick=()=>{day=!day;tick();save('day',day);theme()};
+theme();
+render();restore(load('pick',900));setInterval(()=>{if(!sel.size)render();estimate()},30000);
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+</script>
